@@ -281,6 +281,7 @@ public:
 	static volatile LONG s_bThreadRunning;
 protected:
 	CLogCache			m_LogCache;
+	CString				m_SimpleFileListCommand;
 
 public:
 	CString	m_sRange;
@@ -423,6 +424,7 @@ public:
 	void DiffSelectedRevWithPrevious();
 	bool IsSelectionContinuous();
 protected:
+	void LoadSimpleFileLists(const std::vector<std::string>& logParams);
 	std::expected<bool, CString> BeginFetchLog();
 	HWND GetParentHWND();
 public:

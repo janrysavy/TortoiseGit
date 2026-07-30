@@ -2629,6 +2629,72 @@ int CGitLogListBase::FillGitLog(std::unordered_set<CGitHash>& hashes)
 	return 0;
 }
 
+void CGitLogListBase::LoadSimpleFileLists(const std::vector<std::string>& logParams)
+{
+	CString command = L"git.exe log";
+	for (const auto& param : logParams)
+	{
+		if (param == "--end-of-options")
+			command += L" -m --no-renames --full-diff --name-only --format=%x1e%H";
+		command += L' ';
+		command += CGit::QuoteParameter(CUnicodeUtils::GetUnicode(param));
+	}
+
+	if (command == m_SimpleFileListCommand)
+		return;
+
+	BYTE_VECTOR output;
+	if (const int ret = g_Git.Run(command, &output); ret)
+	{
+		CTraceToOutputDebugString::Instance()(__FUNCTION__ ": git.exe failed to preload changed paths: %d\n", ret);
+		return;
+	}
+
+	std::unordered_set<CGitHash> loadedHashes;
+	std::vector<GitRevLoglist*> loadedRevisions;
+	GitRevLoglist* revision = nullptr;
+	for (auto begin = output.cbegin(); begin != output.cend();)
+	{
+		auto end = std::find(begin, output.cend(), '\0');
+		std::string_view value(&*begin, end - begin);
+		if (value.size() == 1 + GIT_HASH_SIZE * 2 && value.front() == '\x1e')
+		{
+			const auto hash = CGitHash::FromHexStr(value.substr(1));
+			if (hash.IsEmpty())
+				revision = nullptr;
+			else
+			{
+				revision = m_LogCache.GetCacheData(hash);
+				if (loadedHashes.emplace(hash).second)
+				{
+					revision->m_SimpleFileList.clear();
+					loadedRevisions.push_back(revision);
+				}
+			}
+		}
+		else if (revision)
+		{
+			while (!value.empty() && (value.front() == '\r' || value.front() == '\n'))
+				value.remove_prefix(1);
+			if (!value.empty())
+				revision->m_SimpleFileList.push_back(CUnicodeUtils::GetUnicode(value));
+		}
+
+		if (end == output.cend())
+			break;
+		begin = end + 1;
+	}
+
+	for (auto revisionToMark : loadedRevisions)
+	{
+		auto& paths = revisionToMark->m_SimpleFileList;
+		std::sort(paths.begin(), paths.end());
+		paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+		InterlockedExchange(&revisionToMark->m_IsSimpleListReady, TRUE);
+	}
+	m_SimpleFileListCommand = command;
+}
+
 std::expected<bool, CString> CGitLogListBase::BeginFetchLog()
 {
 	ATLASSERT(IsInWorkingThread());
@@ -2675,6 +2741,9 @@ std::expected<bool, CString> CGitLogListBase::BeginFetchLog()
 		mask &= ~(CGit::LOG_INFO_ALL_BRANCH | CGit::LOG_INFO_BASIC_REFS | CGit::LOG_INFO_LOCAL_BRANCHES);
 
 	std::vector<std::string> cmd = g_Git.GetLogCmd(range, path, mask, &m_Filter, CRegDWORD(L"Software\\TortoiseGit\\LogOrderBy", CGit::LOG_ORDER_TOPOORDER));
+	const auto filter = m_LogFilter.load();
+	if (filter->IsFilterActive() && (filter->GetSelectedFilters() & LOGFILTER_PATHS))
+		LoadSimpleFileLists(cmd);
 
 	PostMessage(LVM_SETITEMCOUNT, m_logEntries.size(), LVSICF_NOINVALIDATEALL);
 
